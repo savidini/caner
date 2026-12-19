@@ -52,6 +52,8 @@ build/
 *.sqlite3
 migrations/
 data/postgres/
+data/postgresql/
+data/backups/
 data/meal_images/
 
 # Node (if any)
