@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -33,6 +34,7 @@ from flask import (
     request,
     send_file,
 )
+from markupsafe import escape
 from sqlalchemy import text
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -78,6 +80,7 @@ from studifutter import (
     StudiFutterError,
     is_directus_file_id,
 )
+from utils.rate_limit import SlidingWindowRateLimiter
 from utils.xml_parser import (
     dedupe_marking_codes,
     get_available_dates,
@@ -110,8 +113,10 @@ def markdown_to_html(text):
     # Normalize newlines: replace various newline types with spaces
     text = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
 
-    # Convert markdown to HTML without break-on-newline to avoid unwanted <br> tags
-    html = markdown2.markdown(text)
+    # Convert markdown to HTML without break-on-newline to avoid unwanted <br> tags.
+    # safe_mode="escape" escapes raw HTML in the model output, so a prompt-injected
+    # or hallucinated <script>/<img onerror> cannot reach the page's innerHTML.
+    html = markdown2.markdown(text, safe_mode="escape")
 
     # Remove block-level tags and replace with single spaces
     # This keeps inline formatting (bold, italic) but removes paragraph breaks
@@ -246,10 +251,41 @@ COMMENTS_MAX_LIMIT = 25
 MEAL_IMAGE_NEGATIVE_LOOKUP_TTL_SECONDS = int(
     os.environ.get("MEAL_IMAGE_NEGATIVE_LOOKUP_TTL_SECONDS", "21600")
 )
+RECOMMENDATION_MAX_MEALS = 40
+RECOMMENDATION_MAX_MEAL_LENGTH = 500
+RECOMMENDER_MAX_LENGTH = 80
+
+# Per-client limits for endpoints that call the paid OpenRouter API.
+recommendation_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=int(os.environ.get("RATE_LIMIT_RECOMMENDATIONS_PER_MINUTE", "10")),
+    window_seconds=60,
+)
+comment_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=int(os.environ.get("RATE_LIMIT_COMMENTS_PER_MINUTE", "5")),
+    window_seconds=60,
+)
+mps_rate_limiter = SlidingWindowRateLimiter(
+    max_requests=int(os.environ.get("RATE_LIMIT_MPS_PER_MINUTE", "10")),
+    window_seconds=60,
+)
+
+
+def rate_limit_key():
+    return request.remote_addr or "unknown"
+
+
+def rate_limited_response(language=DEFAULT_LANGUAGE):
+    response = jsonify({"error": translate(language, "api_rate_limited")})
+    response.headers["Retry-After"] = "60"
+    return response, 429
 
 # Create Flask app
 app = Flask(__name__)
-app.secret_key = os.environ.get("SESSION_SECRET", "default_secret_key")
+app.secret_key = os.environ.get("SESSION_SECRET") or secrets.token_hex(32)
+if not os.environ.get("SESSION_SECRET"):
+    logger.warning(
+        "SESSION_SECRET is not set; using a random per-process key. Set it in .env."
+    )
 
 # Configure proxy support
 app.wsgi_app = ProxyFix(
@@ -274,9 +310,9 @@ def add_security_headers(response):
         "Content-Security-Policy",
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "img-src 'self' data: https://upload.wikimedia.org; "
-        "font-src 'self' data: https://cdnjs.cloudflare.com; "
+        "font-src 'self' data: https://cdn.jsdelivr.net; "
         "connect-src 'self'; "
         "object-src 'none'; "
         "base-uri 'self'; "
@@ -1467,6 +1503,12 @@ def get_dietary_info(marking, language=DEFAULT_LANGUAGE):
 
 @app.template_filter("format_nutritional_values")
 def format_nutritional_values(value_str, language=DEFAULT_LANGUAGE):
+    """Render the feed's nutrient string as an HTML list.
+
+    Every value from the upstream feed is HTML-escaped here. The template must
+    not mark the result |safe: it is placed in a data attribute and has to be
+    attribute-escaped once more, because Bootstrap parses it as HTML again.
+    """
     if not value_str or not isinstance(value_str, str):
         message = translate(language, "no_nutritional_values")
         return f"<p class='text-muted'><small>{message}</small></p>"
@@ -1480,16 +1522,16 @@ def format_nutritional_values(value_str, language=DEFAULT_LANGUAGE):
         # If splitting didn't work or only one non-key-value part, return a formatted message
         # This might happen if the format is very different from expected.
         prefix = translate(language, "nutritional_values_prefix")
-        return f"<p class='text-muted'><small>{prefix}: {value_str}</small></p>"
+        return f"<p class='text-muted'><small>{escape(prefix)}: {escape(value_str)}</small></p>"
 
     html_output = "<ul class='list-unstyled mb-0 nutrient-list'>"
     for part in parts:
         part = part.strip()
         if "=" in part:
             key_value = part.split("=", 1)
-            key = translate_nutrient_label(key_value[0].strip(), language)
+            key = str(escape(translate_nutrient_label(key_value[0].strip(), language)))
             value = key_value[1].strip() if len(key_value) > 1 else ""
-            value = translate_nutrient_value(value, language)
+            value = str(escape(translate_nutrient_value(value, language)))
 
             # Special handling for Brennwert to put (kcal) in small tags
             # This should be applied before splitting for "davon", so it operates on the full value if Brennwert itself has sub-parts.
@@ -1508,7 +1550,7 @@ def format_nutritional_values(value_str, language=DEFAULT_LANGUAGE):
             html_output += f"<li><strong>{key}:</strong> {processed_value}</li>"
         elif part:  # Only add if part is not empty after stripping
             # Fallback for parts not in key=value format (should be less common now)
-            html_output += f"<li>{part}</li>"
+            html_output += f"<li>{escape(part)}</li>"
 
     html_output += "</ul>"
     return html_output
@@ -1578,7 +1620,7 @@ def health_check():
         # If the query fails, the database is not reachable
         logger.error(f"Health check failed: Database connection error - {e}")
         logger.error(traceback.format_exc())
-        return jsonify({"status": "DOWN", "database": "Error", "error": str(e)}), 500
+        return jsonify({"status": "DOWN", "database": "Error"}), 500
 
 
 # API route to handle meal votes
@@ -1728,6 +1770,10 @@ def create_comment():
     if not meal:
         return jsonify({"error": translate(language, "api_comment_meal_not_found")}), 404
 
+    # Each comment with text triggers a paid translation request.
+    if not comment_rate_limiter.allow(rate_limit_key()):
+        return rate_limited_response(language)
+
     client_id = get_client_id()
     translated = {"de": "", "en": "", "translation_failed": False}
     if comment_text:
@@ -1856,6 +1902,25 @@ def clean_recommendation_text(recommendation):
     return recommendation.strip()
 
 
+def get_known_meal_names_for_mensa(mensa):
+    """Return every meal name (German and English) on the loaded menu of a mensa."""
+    descriptions = {
+        meal.get("description")
+        for meals in mensa_data.get(mensa, {}).values()
+        for meal in meals
+        if meal.get("description")
+    }
+    names = set(descriptions)
+    if descriptions:
+        rows = (
+            db.session.query(Meal.description_en)
+            .filter(Meal.description.in_(descriptions))
+            .all()
+        )
+        names.update(row.description_en for row in rows if row.description_en)
+    return names
+
+
 @app.route("/api/get_recommendation", methods=["POST"])
 def get_recommendation():
     """Get a unified meal recommendation from the configured AI provider."""
@@ -1865,19 +1930,38 @@ def get_recommendation():
             return jsonify(
                 {"error": translate(DEFAULT_LANGUAGE, "api_invalid_json")}
             ), 400
-        available_meals = data.get("meals", [])
+        requested_meals = data.get("meals", [])
         mensa = str(data.get("mensa", "")).strip()
         recommender = str(data.get("recommender", "")).strip()
         language = normalize_language(data.get("lang", DEFAULT_LANGUAGE))
 
-        if not available_meals:
+        if not requested_meals or not isinstance(requested_meals, list):
             return jsonify({"error": translate(language, "api_no_meals")}), 400
         if not mensa:
             return jsonify({"error": translate(language, "api_no_mensa")}), 400
         if not recommender:
             return jsonify({"error": translate(language, "api_no_recommender")}), 400
+        if mensa not in mensa_data:
+            return jsonify({"error": translate(language, "api_unknown_mensa")}), 400
 
-        recommender = recommender[:80]
+        recommender = recommender[:RECOMMENDER_MAX_LENGTH]
+
+        # Only forward meals that are really on this mensa's menu. Without this
+        # check the endpoint is an open OpenRouter proxy: any text sent as a
+        # "meal" ends up in the prompt and is paid for with our API key.
+        known_meals = get_known_meal_names_for_mensa(mensa)
+        available_meals = []
+        for meal in requested_meals[:RECOMMENDATION_MAX_MEALS]:
+            if not isinstance(meal, str):
+                continue
+            meal = meal.strip()[:RECOMMENDATION_MAX_MEAL_LENGTH]
+            if meal in known_meals and meal not in available_meals:
+                available_meals.append(meal)
+        if not available_meals:
+            return jsonify({"error": translate(language, "api_no_meals")}), 400
+
+        if not recommendation_rate_limiter.allow(rate_limit_key()):
+            return rate_limited_response(language)
 
         meal_list_for_prompt = "\n".join([f"- {meal}" for meal in available_meals])
 
@@ -1929,17 +2013,13 @@ def get_recommendation():
             logger.error(
                 f"Recommendation OpenRouter API error: {response.status_code} - {response.text}"
             )
-            return jsonify(
-                {
-                    "error": translate(language, "api_openrouter_error"),
-                    "details": response.text,
-                }
-            ), 500
+            # Do not forward the upstream body: it can contain account details.
+            return jsonify({"error": translate(language, "api_openrouter_error")}), 502
 
     except Exception as e:
         logger.error(f"Error in get_recommendation: {str(e)}")
         logger.error(traceback.format_exc())
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": translate(DEFAULT_LANGUAGE, "api_internal_error")}), 500
 
 
 @app.route("/api/get_mps_score", methods=["POST"])
@@ -1952,9 +2032,20 @@ def get_mps_score():
                 {"error": translate(DEFAULT_LANGUAGE, "api_invalid_json")}
             ), 400
 
-        meal_description = data.get("meal_description", "")
+        meal_description = str(data.get("meal_description", "") or "").strip()
         if not meal_description:
             return jsonify({"error": "No meal description provided"}), 400
+
+        # Only score meals we know about, and reuse the stored score. Free text
+        # would make this an open, unauthenticated proxy to the paid AI API.
+        meal = Meal.query.filter_by(description=meal_description).first()
+        if meal is None:
+            return jsonify({"error": "Unknown meal"}), 404
+        if meal.mps_score is not None:
+            return jsonify({"mps_score": meal.mps_score})
+
+        if not mps_rate_limiter.allow(rate_limit_key()):
+            return rate_limited_response()
 
         if not has_configured_mps_api_key():
             logger.error(
@@ -1970,9 +2061,12 @@ def get_mps_score():
         if mps_score is None:
             return jsonify({"error": "Unable to calculate MPS score"}), 500
 
+        meal.mps_score = mps_score
+        db.session.commit()
         return jsonify({"mps_score": mps_score})
 
     except Exception as e:
+        db.session.rollback()
         logger.error(f"Error in get_mps_score: {str(e)}")
         logger.error(traceback.format_exc())
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": translate(DEFAULT_LANGUAGE, "api_internal_error")}), 500
