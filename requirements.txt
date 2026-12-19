@@ -4,42 +4,37 @@ blinker==1.9.0
     # via
     #   caner
     #   flask
-certifi==2025.4.26
+certifi==2026.11.20
     # via
     #   caner
     #   requests
-cffi==1.17.1 ; platform_python_implementation == 'CPython' and sys_platform == 'win32'
+cffi==2.1.1 ; platform_python_implementation == 'CPython' and sys_platform == 'win32'
     # via gevent
-charset-normalizer==3.4.2
+charset-normalizer==3.5.3
     # via
     #   caner
     #   requests
-click==8.2.0
+click==8.5.1
     # via
     #   caner
     #   flask
 colorama==0.4.6 ; sys_platform == 'win32'
-    # via
-    #   click
-    #   tqdm
-dotenv==0.9.9
-    # via caner
-flask==3.1.0
+    # via tqdm
+flask==3.1.3
     # via
     #   caner
     #   flask-sqlalchemy
 flask-sqlalchemy==3.1.1
     # via caner
-gevent==25.5.1
+gevent==26.9.0
     # via caner
-greenlet==3.2.2
+greenlet==3.5.6
     # via
     #   caner
     #   gevent
-    #   sqlalchemy
-gunicorn==23.0.0
+gunicorn==27.0.1
     # via caner
-idna==3.10
+idna==3.22
     # via
     #   caner
     #   requests
@@ -51,57 +46,55 @@ jinja2==3.1.6
     # via
     #   caner
     #   flask
-markdown2==2.5.4
+markdown2==2.5.6
     # via caner
-markupsafe==3.0.2
-    # via
-    #   caner
-    #   jinja2
-    #   werkzeug
-packaging==25.0
-    # via
-    #   caner
-    #   gunicorn
-pillow==12.2.0
-    # via caner
-psycopg2-binary==2.9.10
-    # via caner
-pycparser==2.22 ; platform_python_implementation == 'CPython' and sys_platform == 'win32'
-    # via cffi
-python-dotenv==1.1.0
-    # via
-    #   caner
-    #   dotenv
-requests==2.32.3
-    # via caner
-setuptools==80.4.0
-    # via
-    #   caner
-    #   zope-event
-    #   zope-interface
-sqlalchemy==2.0.40
-    # via
-    #   caner
-    #   flask-sqlalchemy
-tqdm==4.67.3
-    # via caner
-typing-extensions==4.13.2
-    # via
-    #   caner
-    #   sqlalchemy
-urllib3==2.4.0
-    # via
-    #   caner
-    #   requests
-werkzeug==3.1.3
+markupsafe==3.0.4
     # via
     #   caner
     #   flask
-zope-event==5.0
+    #   jinja2
+    #   werkzeug
+packaging==26.4
+    # via caner
+pillow==13.0.0
+    # via caner
+psycopg==3.3.10
+    # via caner
+psycopg-binary==3.3.10 ; implementation_name != 'pypy'
+    # via psycopg
+pycparser==2.22 ; implementation_name != 'PyPy' and platform_python_implementation == 'CPython' and sys_platform == 'win32'
+    # via cffi
+python-dotenv==1.2.4
+    # via caner
+requests==2.34.2
+    # via caner
+setuptools==84.2.1
+    # via caner
+sqlalchemy==2.1.10
+    # via
+    #   caner
+    #   flask-sqlalchemy
+tqdm==4.70.2
+    # via caner
+typing-extensions==4.16.0
+    # via
+    #   caner
+    #   sqlalchemy
+tzdata==2026.6 ; sys_platform == 'win32'
+    # via psycopg
+urllib3==2.8.1
+    # via
+    #   caner
+    #   requests
+werkzeug==3.1.9
+    # via
+    #   caner
+    #   flask
+zope-event==6.2
     # via
     #   caner
     #   gevent
-zope-interface==7.2
+zope-interface==8.7
     # via
     #   caner
     #   gevent

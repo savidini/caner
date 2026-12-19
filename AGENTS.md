@@ -65,6 +65,8 @@ docker compose logs -f postgres
 
 - Port in use: change the host port mapping in `docker-compose.yml`.
 - Database issues: ensure the `postgres` service is healthy with `docker compose ps`.
-- Clean database: run `docker compose down`, remove `./data/postgres`, then run
+- Clean database: run `docker compose down`, remove `./data/postgresql`, then run
   `docker compose up --build`.
+- Upgrading from PostgreSQL 16 (`./data/postgres`): run `scripts/upgrade-postgres.sh`
+  (prefix `COMPOSE_FILE=docker-compose.remote.yml` on remote machines).
 - Missing dependencies: rebuild the image with `docker compose build caner`.

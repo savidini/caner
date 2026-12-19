@@ -69,13 +69,33 @@ CANER_IMAGE=ghcr.io/match-misc/caner:latest docker compose -f docker-compose.rem
 CANER_IMAGE=ghcr.io/match-misc/caner:latest docker compose -f docker-compose.remote.yml up -d
 ```
 
-Postgres data is stored in `./data/postgres`. To reset local data:
+Postgres 18 data is stored in `./data/postgresql`. To reset local data:
 
 ```bash
 docker compose down
-sudo rm -rf ./data/postgres
+sudo rm -rf ./data/postgresql
 docker compose up --build
 ```
+
+### Upgrading from PostgreSQL 16
+
+Older checkouts ran `postgres:16-alpine` with its data in `./data/postgres`.
+After pulling this version, migrate the data once (dump, restore and row-count
+check; the old directory is left untouched for rollback):
+
+```bash
+scripts/upgrade-postgres.sh
+```
+
+On a remote machine, run it with the remote compose file:
+
+```bash
+COMPOSE_FILE=docker-compose.remote.yml scripts/upgrade-postgres.sh
+```
+
+Do not run `docker compose up` with the new compose files before migrating:
+it starts with an empty database. If that already happened, see the script's
+error message.
 
 ## Stack
 

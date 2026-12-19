@@ -323,6 +323,9 @@ body {
 .meal-table {
     width: 100%;
     border-collapse: collapse;
+    /* Bootstrap 5.3 paints every cell with --bs-table-bg; keep cells transparent
+       so the row colours below (light/dark theme, zebra, hover) stay visible. */
+    --bs-table-bg: transparent;
 }
 
 .meal-table th {

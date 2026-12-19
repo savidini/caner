@@ -4,7 +4,7 @@
 
 Replace the Flask/Jinja/Bootstrap monolith with a public, SPA-first application while preserving Caner’s useful behavior and playful identity.
 
-- Backend: Python 3.13, FastAPI, Pydantic 2, synchronous SQLAlchemy 2, psycopg 3, Alembic, PostgreSQL 16, HTTPX.
+- Backend: Python 3.13, FastAPI, Pydantic 2, synchronous SQLAlchemy 2, psycopg 3, Alembic, PostgreSQL 18, HTTPX.
 - Frontend: [React 19.2](https://react.dev/versions), strict TypeScript, [Vite 8](https://vite.dev/blog/announcing-vite8), [React Router 8 Declarative Mode](https://reactrouter.com/start/modes), TanStack Query 5, shadcn/ui, [Tailwind CSS 4.3](https://tailwindcss.com/blog/tailwindcss-v4-3), React Hook Form, Zod, and Lucide.
 - Toolchain: Node 22.22+, pnpm 10, Vitest, Testing Library, Playwright, Ruff, pytest.
 - Deployment: separate Nginx web image and Python API image; the Python image also runs a dedicated worker. Docker Compose contains `postgres`, one-shot `migrate`, `api`, singleton `worker`, and `web`.
@@ -112,7 +112,7 @@ Use one error envelope: `{ error: { code, message, field_errors, request_id, ret
 
 - Primary audience remains LUH students and staff, with mobile use prioritized.
 - Browsers are current evergreen Chrome, Firefox, and Safari; Internet Explorer and JavaScript-disabled live menus are out of scope.
-- PostgreSQL 16, Python 3.13, Europe/Berlin business dates, OpenRouter, Studentenwerk XML, and StudiFutter remain the operational dependencies.
+- PostgreSQL 18, Python 3.13, Europe/Berlin business dates, OpenRouter, Studentenwerk XML, and StudiFutter remain the operational dependencies.
 - Existing formula behavior, recommendation personas, anonymous daily-vote semantics, and German/English content are contractual unless separately redesigned.
 - The API may break cleanly because no legacy API compatibility window was requested; public legacy URLs receive client-side normalization.
 - No destructive database cleanup occurs until the rewritten production release has passed its rollback window.

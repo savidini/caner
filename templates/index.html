@@ -209,7 +209,7 @@
   <div class="food-markings-row meal-action-row">
     {{ meal.marking|get_dietary_info(language)|safe }}
     {% if meal.nutritional_values %}
-      <span class="nutrient-info-trigger" data-bs-toggle="popover" data-bs-trigger="click" data-bs-placement="top" data-bs-html="true" data-bs-content="{{ meal.nutritional_values|format_nutritional_values(language)|safe }}" title="{{ texts.nutritional_values }}" style="cursor: help;" role="button" tabindex="0" aria-label="{{ texts.nutritional_values }}">
+      <span class="nutrient-info-trigger" data-bs-toggle="popover" data-bs-trigger="click" data-bs-placement="top" data-bs-html="true" data-bs-content="{{ meal.nutritional_values|format_nutritional_values(language) }}" title="{{ texts.nutritional_values }}" style="cursor: help;" role="button" tabindex="0" aria-label="{{ texts.nutritional_values }}">
         <i class="fas fa-info-circle text-info" aria-hidden="true"></i>
       </span>
     {% endif %}
@@ -529,6 +529,12 @@ document.addEventListener('DOMContentLoaded', function () {
     recommendationModalOverlay.classList.toggle('is-error', isError);
   }
 
+  function escapeHtml(value) {
+    const element = document.createElement('div');
+    element.textContent = String(value);
+    return element.innerHTML;
+  }
+
   function setRecommendationResult(message, isError = false) {
     if (!recommendationModalBody) {
       return;
@@ -653,7 +659,7 @@ document.addEventListener('DOMContentLoaded', function () {
       .catch(error => {
         console.error('Error asking for recommendation:', error);
         const errorTemplate = uiText.recommendation_failed || 'Die Empfehlung konnte nicht erstellt werden: {error}';
-        setRecommendationResult(`<p class="text-danger mb-0">${errorTemplate.replace('{error}', error.message)}</p>`, true);
+        setRecommendationResult(`<p class="text-danger mb-0">${errorTemplate.replace('{error}', escapeHtml(error.message))}</p>`, true);
       })
       .finally(() => {
         requestRecommendationButton.disabled = false;

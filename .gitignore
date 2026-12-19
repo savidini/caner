@@ -123,6 +123,8 @@ dmypy.json
 
 # Local Docker database data
 data/postgres/
+data/postgresql/
+data/backups/
 data/meal_images/
 
 # Log files
