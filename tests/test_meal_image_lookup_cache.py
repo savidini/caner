@@ -3,7 +3,10 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Flask
 
-from meal_image_lookup_cache import find_or_cache_meal_image
+from meal_image_lookup_cache import (
+    find_or_cache_meal_image,
+    get_cached_meal_image_results,
+)
 from models import Meal, MealImageLookupCache, db
 
 
@@ -45,6 +48,59 @@ class MealImageLookupCacheTest(unittest.TestCase):
         db.session.remove()
         db.drop_all()
         self.context.pop()
+
+    def _add_cache_entry(self, meal, found, checked_at, image_file_id=None):
+        db.session.add(
+            MealImageLookupCache(
+                meal_id=meal.id,
+                mensa_name="Hauptmensa",
+                date="08.06.2026",
+                found=found,
+                image_file_id=image_file_id,
+                matched_name=meal.description if found else "",
+                checked_at=checked_at,
+            )
+        )
+        db.session.commit()
+
+    def test_batch_read_returns_hits_and_fresh_misses_only(self):
+        now = datetime(2026, 6, 8, 12, tzinfo=timezone.utc)
+        stale_meal = Meal(description="Alte Suppe")
+        fresh_miss = Meal(description="Neue Suppe")
+        uncached = Meal(description="Unbekannt")
+        db.session.add_all([stale_meal, fresh_miss, uncached])
+        db.session.commit()
+        self._add_cache_entry(self.meal, True, now - timedelta(days=30), IMAGE_ID)
+        self._add_cache_entry(stale_meal, False, now - timedelta(hours=7))
+        self._add_cache_entry(fresh_miss, False, now - timedelta(minutes=5))
+
+        results = get_cached_meal_image_results(
+            [self.meal.id, stale_meal.id, fresh_miss.id, uncached.id],
+            "Hauptmensa",
+            "08.06.2026",
+            6 * 60 * 60,
+            now=now,
+        )
+
+        self.assertEqual(results[self.meal.id]["image_file_id"], IMAGE_ID)
+        self.assertIn("thumbnail_url", results[self.meal.id])
+        self.assertIsNone(results[fresh_miss.id])
+        self.assertNotIn(stale_meal.id, results)
+        self.assertNotIn(uncached.id, results)
+
+    def test_batch_read_ignores_other_mensa_and_date(self):
+        now = datetime(2026, 6, 8, 12, tzinfo=timezone.utc)
+        self._add_cache_entry(self.meal, True, now, IMAGE_ID)
+
+        self.assertEqual(
+            get_cached_meal_image_results([self.meal.id], "Contine", "08.06.2026", 60, now=now),
+            {},
+        )
+        self.assertEqual(
+            get_cached_meal_image_results([self.meal.id], "Hauptmensa", "09.06.2026", 60, now=now),
+            {},
+        )
+        self.assertEqual(get_cached_meal_image_results([], "Hauptmensa", "08.06.2026", 60), {})
 
     def test_positive_lookup_is_reused_indefinitely(self):
         now = datetime(2026, 6, 8, tzinfo=timezone.utc)

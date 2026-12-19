@@ -141,8 +141,14 @@ document.addEventListener('DOMContentLoaded', function() {
                 return;
             }
 
-            // Load initial vote counts from the server
-            loadVoteCounts(mealId, upvoteCount, downvoteCount, upvoteBtn, downvoteBtn);
+            // Counts rendered into the page need no extra request; otherwise load them
+            if (controls.dataset.votesLoaded === 'true') {
+                if (controls.dataset.hasVoted === 'true') {
+                    highlightStoredVote(mealId, upvoteBtn, downvoteBtn);
+                }
+            } else {
+                loadVoteCounts(mealId, upvoteCount, downvoteCount, upvoteBtn, downvoteBtn);
+            }
 
             // Add event listeners for vote buttons
             upvoteBtn.addEventListener('click', function() {
@@ -171,18 +177,22 @@ document.addEventListener('DOMContentLoaded', function() {
 
                 // If the user has already voted, highlight the button
                 if (data.has_voted) {
-                    // Check user's stored votes in local storage
-                    const storedVote = localStorage.getItem(`meal_vote_${mealId}`);
-                    if (storedVote === 'up') {
-                        upvoteBtn.classList.add('active');
-                    } else if (storedVote === 'down') {
-                        downvoteBtn.classList.add('active');
-                    }
+                    highlightStoredVote(mealId, upvoteBtn, downvoteBtn);
                 }
             })
             .catch(error => {
                 console.error('Error loading vote counts:', error);
             });
+    }
+
+    // Highlight the button of the vote stored in local storage
+    function highlightStoredVote(mealId, upvoteBtn, downvoteBtn) {
+        const storedVote = localStorage.getItem(`meal_vote_${mealId}`);
+        if (storedVote === 'up') {
+            upvoteBtn.classList.add('active');
+        } else if (storedVote === 'down') {
+            downvoteBtn.classList.add('active');
+        }
     }
 
     // Submit a vote to the server
@@ -313,10 +323,32 @@ document.addEventListener('DOMContentLoaded', function() {
         ]);
     }
 
+    // Image lookups the server already had cached are rendered into the page
+    function getRenderedMealImageData(trigger) {
+        if (trigger.dataset.cachedImageFound === 'true' && trigger.dataset.cachedImageUrl) {
+            return {
+                found: true,
+                image_url: trigger.dataset.cachedImageUrl,
+                thumbnail_url: trigger.dataset.cachedThumbnailUrl || trigger.dataset.cachedImageUrl
+            };
+        }
+        if (trigger.dataset.cachedImageFound === 'false') {
+            return { found: false };
+        }
+        return null;
+    }
+
     function fetchMealImageData(trigger) {
         const cacheKey = getMealImageCacheKey(trigger);
         if (mealImageDataCache.has(cacheKey)) {
             return mealImageDataCache.get(cacheKey);
+        }
+
+        const renderedData = getRenderedMealImageData(trigger);
+        if (renderedData) {
+            const renderedPromise = Promise.resolve(renderedData);
+            mealImageDataCache.set(cacheKey, renderedPromise);
+            return renderedPromise;
         }
 
         const params = getMealImageParams(trigger);
@@ -702,7 +734,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         const countedMealIds = new Set();
         document.querySelectorAll('.comment-toggle-btn').forEach(toggle => {
-            if (toggle.dataset.mealId && !countedMealIds.has(toggle.dataset.mealId)) {
+            if (toggle.dataset.mealId && toggle.dataset.countLoaded !== 'true' && !countedMealIds.has(toggle.dataset.mealId)) {
                 countedMealIds.add(toggle.dataset.mealId);
                 loadCommentCount(toggle.dataset.mealId);
             }

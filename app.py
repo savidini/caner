@@ -28,14 +28,17 @@ from dotenv import load_dotenv
 from flask import (
     Flask,
     Response,
+    g,
     jsonify,
     make_response,
     render_template,
     request,
+    has_request_context,
     send_file,
+    url_for,
 )
 from markupsafe import escape
-from sqlalchemy import text
+from sqlalchemy import func, text, update
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from comment_translation import choose_comment_text, translate_comment_text
@@ -64,6 +67,7 @@ from meal_image_cache import (
     get_cached_studifutter_asset,
 )
 from meal_image_lookup_cache import find_or_cache_meal_image
+from meal_page_state import build_meal_page_state
 from meal_translation import has_configured_translation_api_key
 from mps_scoring import (
     MPSAuthenticationError,
@@ -81,6 +85,7 @@ from studifutter import (
     is_directus_file_id,
 )
 from utils.rate_limit import SlidingWindowRateLimiter
+from utils.http_performance import init_http_performance
 from utils.xml_parser import (
     dedupe_marking_codes,
     get_available_dates,
@@ -281,6 +286,7 @@ def rate_limited_response(language=DEFAULT_LANGUAGE):
 
 # Create Flask app
 app = Flask(__name__)
+init_http_performance(app)
 app.secret_key = os.environ.get("SESSION_SECRET") or secrets.token_hex(32)
 if not os.environ.get("SESSION_SECRET"):
     logger.warning(
@@ -641,10 +647,13 @@ def start_translation_fetch_after_startup():
 # --- END: Data Refresh Functions ---
 
 
-def prepare_meal_for_display(meal_data, language):
+def prepare_meal_for_display(meal_data, language, db_meals_by_description=None):
     meal = dict(meal_data)
     try:
-        db_meal = Meal.query.filter_by(description=meal["description"]).first()
+        if db_meals_by_description is None:
+            db_meal = Meal.query.filter_by(description=meal["description"]).first()
+        else:
+            db_meal = db_meals_by_description.get(meal["description"])
         if db_meal:
             meal["id"] = db_meal.id
             meal["mps_score"] = db_meal.mps_score
@@ -674,8 +683,28 @@ def prepare_meal_for_display(meal_data, language):
     return meal
 
 
+def load_db_meals_by_description(raw_meals):
+    """Load the DB rows for all meals of a day in one query instead of one per meal."""
+    descriptions = {meal.get("description") for meal in raw_meals if meal.get("description")}
+    if not descriptions:
+        return {}
+    try:
+        return {
+            db_meal.description: db_meal
+            for db_meal in Meal.query.filter(Meal.description.in_(descriptions)).all()
+        }
+    except Exception as e:
+        logger.error("Error loading meals from database: %s", e)
+        db.session.rollback()
+        return None  # prepare_meal_for_display falls back to per-meal lookups
+
+
 def sort_meals_for_display(raw_meals, language):
-    meals = [prepare_meal_for_display(meal, language) for meal in raw_meals]
+    db_meals_by_description = load_db_meals_by_description(raw_meals)
+    meals = [
+        prepare_meal_for_display(meal, language, db_meals_by_description)
+        for meal in raw_meals
+    ]
     return sorted(
         meals,
         key=lambda meal: calculate_caner(
@@ -736,21 +765,25 @@ def index():
 
     # Data is loaded at startup and refreshed by the lunch-window scheduler.
 
-    # Increment the page view counter (with error handling)
+    # Increment the page view counter in one atomic statement (with error handling)
+    current_page_views = 0
     try:
-        page_view = PageView.query.first()
-        if page_view is None:
-            # Create new PageView with default count=0, then increment it
+        current_page_views = db.session.execute(
+            update(PageView)
+            .where(PageView.id == db.session.query(func.min(PageView.id)).scalar_subquery())
+            .values(count=func.coalesce(PageView.count, 0) + 1)
+            .returning(PageView.count)
+        ).scalar()
+        if current_page_views is None:
             page_view = PageView()
-            db.session.add(page_view)
-            db.session.commit()  # Commit to get the ID
             page_view.count = 1
-        else:
-            page_view.count += 1
+            db.session.add(page_view)
+            current_page_views = 1
         db.session.commit()
     except Exception as e:
         logger.error(f"Error updating page view counter: {e}")
         db.session.rollback()  # Roll back in case of error
+        current_page_views = 0
 
     selected_date = request.args.get("date")
     selected_mensa = request.args.get("mensa")
@@ -873,17 +906,23 @@ def index():
                     mensa_data[mensa][selected_date], language
                 )
 
-    # Get the current page view count to display in the template
-    current_page_views = 0
+    # Votes, comment counts and cached image lookups for all meals on the page,
+    # loaded in a few grouped queries instead of ~4 API requests per meal.
+    client_id = request.cookies.get("client_id")
     try:
-        page_view_obj = PageView.query.first()
-        current_page_views = page_view_obj.count if page_view_obj else 0
+        meal_state = build_meal_page_state(
+            filtered_data,
+            selected_date,
+            client_id,
+            date.today(),
+            MEAL_IMAGE_NEGATIVE_LOOKUP_TTL_SECONDS,
+        )
     except Exception as e:
-        logger.error(f"Error retrieving page view count: {e}")
+        logger.error(f"Error loading meal page state: {e}")
+        db.session.rollback()
+        meal_state = {}  # the page falls back to loading this per meal
 
     try:
-        # Test JSON serialization before rendering
-        # This will catch any potential circular references
         meal_counts = {
             mensa_name: len(meals) for mensa_name, meals in filtered_data.items()
         }
@@ -893,19 +932,6 @@ def index():
             current_page_views,
             time.time() - request_start,
         )
-        json.dumps(
-            {
-                "data": filtered_data,
-                "available_mensen": filtered_mensen,
-                "available_dates": filtered_dates,
-                "selected_date": selected_date,
-                "selected_mensa": selected_mensa,
-                "mensa_emojis": mensa_emojis,
-                "page_views": current_page_views,
-                "language": language,
-            },
-            default=str,
-        )  # Use str as fallback for non-serializable objects
 
         response = make_response(
             render_template(
@@ -917,6 +943,7 @@ def index():
                 selected_mensa=selected_mensa,
                 mensa_emojis=mensa_emojis,
                 page_views=current_page_views,
+                meal_state=meal_state,
                 expert_mode=expert_mode,
                 marking_info=get_marking_info(language),
                 language=language,
@@ -939,6 +966,9 @@ def index():
             )
         )
         set_language_cookie(response, language)
+        if not client_id:
+            # The per-meal vote requests used to hand out this cookie on first visit.
+            set_client_id_cookie(response, str(uuid.uuid4()))
         return response
     except RecursionError as e:
         logger.error(f"RecursionError in index route: {e}")
@@ -1413,6 +1443,24 @@ def calculate_rkr_real(protein_g, price_student, meal_description):
     return round(rkr_value, 2)
 
 
+def static_asset_url(filename):
+    """Versioned static URL, memoized per request (filters call this per meal)."""
+    if not has_request_context():
+        return f"/static/{filename}"
+    urls = g.setdefault("static_asset_urls", {})
+    if filename not in urls:
+        urls[filename] = url_for("static", filename=filename)
+    return urls[filename]
+
+
+@app.template_filter("static_path")
+def static_path(path):
+    """Turn a hard-coded "/static/..." path into its versioned URL."""
+    if isinstance(path, str) and path.startswith("/static/"):
+        return static_asset_url(path[len("/static/") :])
+    return path
+
+
 @app.template_filter("generate_caner_symbols")
 def generate_caner_symbols(caner_score):
     if caner_score <= 0:
@@ -1430,14 +1478,18 @@ def generate_caner_symbols(caner_score):
     has_partial = remainder > 0
     partial_percentage = int(remainder)  # Percentage of the next 100
 
+    # Same versioned URLs as the header images, so the browser loads each file once
+    light_src = static_asset_url("img/caner.png")
+    dark_src = static_asset_url("img/darkcaner.png")
+
     # Generate HTML for the icons
     icons_html_parts = []
 
     # Add full icons
     for _ in range(full_icons):
         icons_html_parts.append(
-            '<img src="/static/img/caner.png" class="caner-icon light-caner">'
-            '<img src="/static/img/darkcaner.png" class="caner-icon dark-caner">'
+            f'<img src="{light_src}" class="caner-icon light-caner">'
+            f'<img src="{dark_src}" class="caner-icon dark-caner">'
         )
 
     # Add partial icon if needed
@@ -1448,8 +1500,8 @@ def generate_caner_symbols(caner_score):
         # Create partial icon with cropped width
         icons_html_parts.append(
             f'<span class="caner-icon-partial" style="--crop-percentage: {width_px}px">'
-            '<img src="/static/img/caner.png" class="light-caner">'
-            '<img src="/static/img/darkcaner.png" class="dark-caner">'
+            f'<img src="{light_src}" class="light-caner">'
+            f'<img src="{dark_src}" class="dark-caner">'
             "</span>"
         )
 
@@ -1487,13 +1539,13 @@ def get_dietary_info(marking, language=DEFAULT_LANGUAGE):
                 for img in localized_marking_info[code]["images"]:
                     span_content += (
                         f'<img class="food-marking-img food-marking-light" '
-                        f'src="{img}" title="{title}" alt="{title}">'
+                        f'src="{static_path(img)}" title="{title}" alt="{title}">'
                     )
             if "dark_images" in localized_marking_info[code]:
                 for img in localized_marking_info[code]["dark_images"]:
                     span_content += (
                         f'<img class="food-marking-img food-marking-dark" '
-                        f'src="{img}" title="{title}" alt="{title}">'
+                        f'src="{static_path(img)}" title="{title}" alt="{title}">'
                     )
             if span_content:
                 emoji_spans.append(span_content)
