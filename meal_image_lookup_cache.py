@@ -72,6 +72,42 @@ def find_or_cache_meal_image(
     return None
 
 
+def get_cached_meal_image_results(
+    meal_ids,
+    mensa_name,
+    selected_date,
+    negative_lookup_ttl_seconds,
+    now=None,
+):
+    """Read cached lookups for many meals at once, without calling StudiFutter.
+
+    Returns {meal_id: payload} for cached hits and {meal_id: None} for fresh
+    negative entries. Meals without a usable cache entry are left out, so the
+    caller still asks find_or_cache_meal_image() for them.
+    """
+    meal_ids = [meal_id for meal_id in meal_ids if meal_id]
+    if not meal_ids:
+        return {}
+
+    current_time = now or datetime.now(timezone.utc)
+    entries = MealImageLookupCache.query.filter(
+        MealImageLookupCache.meal_id.in_(meal_ids),
+        MealImageLookupCache.mensa_name == mensa_name,
+        MealImageLookupCache.date == selected_date,
+    ).all()
+
+    results = {}
+    for entry in entries:
+        if entry.found and entry.image_file_id:
+            results[entry.meal_id] = build_meal_image_payload(
+                entry.image_file_id,
+                entry.matched_name,
+            )
+        elif _negative_cache_is_fresh(entry, current_time, negative_lookup_ttl_seconds):
+            results[entry.meal_id] = None
+    return results
+
+
 def _negative_cache_is_fresh(cache_entry, current_time, ttl_seconds):
     checked_at = _ensure_aware_datetime(cache_entry.checked_at)
     return current_time - checked_at < timedelta(seconds=ttl_seconds)
